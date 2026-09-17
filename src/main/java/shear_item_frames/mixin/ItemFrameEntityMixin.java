@@ -46,17 +46,17 @@ public class ItemFrameEntityMixin {
     public boolean waxed = false;
 
 	@Inject(method = "addAdditionalSaveData", at = @At("RETURN"))
-	private void writeNbtMixin(ValueOutput view, CallbackInfo ci) {
-		view.putBoolean("Waxed", this.waxed);
+	private void writeNbtMixin(ValueOutput output, CallbackInfo ci) {
+		output.putBoolean("Waxed", this.waxed);
 	}
 
 	@Inject(method = "readAdditionalSaveData", at = @At("HEAD"))
-	private void readNbtMixin(ValueInput view, CallbackInfo ci) {
-		this.waxed = view.getBooleanOr("Waxed", false);
+	private void readNbtMixin(ValueInput input, CallbackInfo ci) {
+		this.waxed = input.getBooleanOr("Waxed", false);
 	}
 
 	@Inject(method = "hurtServer", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/decoration/ItemFrame;dropItem(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/Entity;Z)V"))
-	private void hurtServer(ServerLevel world, DamageSource source, float amount, CallbackInfoReturnable<Boolean> cir) {
+	private void hurtServer(ServerLevel level, DamageSource source, float damage, CallbackInfoReturnable<Boolean> cir) {
 		ItemFrame self = (ItemFrame)(Object)this;
 		this.waxed = false;
 		self.setInvisible(false);
@@ -66,6 +66,7 @@ public class ItemFrameEntityMixin {
 	private void onInteract(Player player, InteractionHand hand, Vec3 location, CallbackInfoReturnable<InteractionResult> cir) {
 		ItemStack itemStack = player.getItemInHand(hand);
 		ItemFrame t = ((ItemFrame) (Object) this);
+		if (!(t.level() instanceof ServerLevel level)) return;
 		boolean itemFrameEmpty = t.getItem().isEmpty();
 
 		if (!itemFrameEmpty) {
@@ -84,9 +85,7 @@ public class ItemFrameEntityMixin {
 					return;
 				}
 
-				ServerLevel level = (ServerLevel) t.level();
-
-				BlockPos behind = t.blockPosition()
+                BlockPos behind = t.blockPosition()
 						.relative(t.getDirection().getOpposite());
 
 				BlockState state = level.getBlockState(behind);
@@ -124,10 +123,9 @@ public class ItemFrameEntityMixin {
 				double y = t.position().y + facing.getStepY() * offset;
 				double z = t.position().z + facing.getStepZ() * offset;
 
-				ServerLevel serverLevel = (ServerLevel) t.level();
-				AABB box = t.getBoundingBox();
+                AABB box = t.getBoundingBox();
 
-				serverLevel.players().forEach(p -> serverLevel.sendParticles(
+				level.players().forEach(p -> level.sendParticles(
                         p,
                         ParticleTypes.WAX_ON,
                         false, false,
@@ -137,7 +135,7 @@ public class ItemFrameEntityMixin {
                         0.02
                 ));
 
-				t.level().gameEvent(null, GameEvent.BLOCK_CHANGE, t.getPos());
+				level.gameEvent(null, GameEvent.BLOCK_CHANGE, t.getPos());
 				cir.setReturnValue(InteractionResult.SUCCESS);
 			}
 		}
