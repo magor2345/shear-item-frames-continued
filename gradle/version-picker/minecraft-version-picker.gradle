@@ -1,0 +1,236 @@
+
+import groovy.json.JsonSlurper
+
+import javax.swing.JOptionPane
+import javax.swing.JComboBox
+import javax.swing.JButton
+import javax.swing.JPanel
+import javax.swing.JLabel
+import java.awt.GridLayout
+
+// ===== Minecraft version configuration =====
+
+def mcVersions = project.minecraft_version.split('-', 2)
+
+def mcVersionStart = mcVersions[0]
+def mcVersionEnd = mcVersions.length > 1 ? mcVersions[1] : null
+
+// ===== Minecraft manifest cache =====
+
+def cacheDir = new File(project.rootDir, ".gradle/version-picker-cache")
+def cacheFile = new File(cacheDir, "version_manifest.json")
+def rangeFile = new File(cacheDir, "cached_range.txt")
+
+cacheDir.mkdirs()
+
+def currentRange = project.minecraft_version
+
+// ===== Manifest download and refresh =====
+
+def downloadManifest = {
+    def connection = new URI(
+            "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
+    ).toURL().openConnection()
+
+    connection.connectTimeout = 10000
+    connection.readTimeout = 10000
+
+    def manifestBytes = connection.inputStream.bytes
+
+    cacheFile.bytes = manifestBytes
+    rangeFile.text = currentRange
+
+    return new JsonSlurper().parse(cacheFile)
+}
+
+def cachedRange = rangeFile.exists() ? rangeFile.text.trim() : null
+
+def manifest
+
+if (!cacheFile.exists() || cachedRange != currentRange) {
+    println "Updating Minecraft version manifest for range ${currentRange}..."
+
+    try {
+        manifest = downloadManifest()
+    } catch (Exception e) {
+        throw new GradleException(
+                "Could not download Minecraft version manifest.", e
+        )
+    }
+} else {
+    println "Using cached Minecraft version manifest."
+    manifest = new JsonSlurper().parse(cacheFile)
+}
+
+// ===== Minecraft version comparison =====
+
+def compareVersions = { String a, String b ->
+    List<Integer> av = a.tokenize('.').collect { it.toInteger() }
+    List<Integer> bv = b.tokenize('.').collect { it.toInteger() }
+
+    for (int i = 0; i < Math.max(av.size(), bv.size()); i++) {
+        int x = i < av.size() ? av[i] : 0
+        int y = i < bv.size() ? bv[i] : 0
+
+        if (x != y) return x <=> y
+    }
+
+    return 0
+}
+
+// ===== Filter supported Minecraft versions =====
+
+def getSupportedVersions = { currentManifest ->
+    List<String> versions = currentManifest.versions
+            .findAll { it.type == "release" }
+            .collect { it.id.toString() }
+            .findAll { String mcVersion ->
+                boolean aboveStart = compareVersions(mcVersion, mcVersionStart) >= 0
+                boolean belowEnd = mcVersionEnd == null ||
+                        compareVersions(mcVersion, mcVersionEnd) <= 0
+
+                aboveStart && belowEnd
+            }
+            .sort { String a, String b -> compareVersions(a, b) }
+            .reverse()
+
+    return versions
+}
+
+// ===== Find newest snapshot =====
+
+def getLatestSnapshot = { currentManifest ->
+    def snapshots = currentManifest.versions
+            .findAll { it.type == "snapshot" }
+            .sort { a, b -> b.releaseTime <=> a.releaseTime }
+
+    return snapshots.isEmpty() ? null : snapshots.first().id.toString()
+}
+
+// ===== Select Minecraft testing version =====
+
+def minecraftTargetVersion = providers.gradleProperty("minecraft_target_version")
+        .getOrElse(mcVersionEnd ?: mcVersionStart)
+
+def isRunningMinecraft = gradle.startParameter.taskNames.any {
+    it == "runClient" || it.endsWith(":runClient") ||
+            it == "runServer" || it.endsWith(":runServer")
+}
+
+// ===== Version picker with snapshot and refresh button =====
+
+if (isRunningMinecraft) {
+
+    def versionOptions = new LinkedHashMap<String, String>()
+
+    def populateOptions = { String preferredVersion ->
+        versionOptions.clear()
+
+        getSupportedVersions(manifest).each { String version ->
+            versionOptions[version] = version
+        }
+
+        def latestSnapshot = getLatestSnapshot(manifest)
+
+        if (latestSnapshot != null) {
+            versionOptions["Latest snapshot - ${latestSnapshot}".toString()] = latestSnapshot
+        }
+
+        return versionOptions.find { it.value == preferredVersion }?.key
+                ?: versionOptions.keySet().iterator().next()
+    }
+
+    if (getSupportedVersions(manifest).isEmpty() &&
+            getLatestSnapshot(manifest) == null) {
+        throw new GradleException(
+                "No suitable Minecraft versions found."
+        )
+    }
+
+    def versionCombo = new JComboBox<String>()
+
+    def refreshButton = new JButton("Refresh")
+
+    def panel = new JPanel()
+    panel.setLayout(new GridLayout(0, 1, 5, 5))
+
+    panel.add(new JLabel("Select the Minecraft version to run:"))
+    panel.add(versionCombo)
+    panel.add(refreshButton)
+
+    def updateDropdown = { String preferredVersion ->
+        def preferredLabel = populateOptions(preferredVersion)
+
+        versionCombo.removeAllItems()
+
+        versionOptions.keySet().each { String label ->
+            versionCombo.addItem(label)
+        }
+
+        versionCombo.setSelectedItem(preferredLabel)
+    }
+
+    updateDropdown(minecraftTargetVersion)
+
+    refreshButton.addActionListener {
+        refreshButton.setEnabled(false)
+        refreshButton.setText("Refreshing...")
+
+        try {
+            manifest = downloadManifest()
+
+            updateDropdown(minecraftTargetVersion)
+
+            JOptionPane.showMessageDialog(
+                    null,
+                    "Minecraft version list updated successfully.",
+                    "Refresh complete",
+                    JOptionPane.INFORMATION_MESSAGE
+            )
+        } catch (Exception e) {
+            JOptionPane.showMessageDialog(
+                    null,
+                    "Could not refresh Minecraft versions:\n${e.message}",
+                    "Refresh failed",
+                    JOptionPane.ERROR_MESSAGE
+            )
+        } finally {
+            refreshButton.setEnabled(true)
+            refreshButton.setText("Refresh")
+        }
+    }
+
+    def result = JOptionPane.showConfirmDialog(
+            null,
+            panel,
+            "Minecraft Version Picker",
+            JOptionPane.OK_CANCEL_OPTION,
+            JOptionPane.QUESTION_MESSAGE
+    )
+
+    if (result != JOptionPane.OK_OPTION) {
+        throw new GradleException("Minecraft version selection cancelled.")
+    }
+
+    def selectedLabel = versionCombo.getSelectedItem()
+
+    if (selectedLabel == null) {
+        throw new GradleException("No Minecraft version selected.")
+    }
+
+    minecraftTargetVersion = versionOptions[selectedLabel.toString()]
+}
+
+println "Minecraft target version: ${minecraftTargetVersion}"
+
+// ===== Export values to build.gradle =====
+
+project.ext.setProperty("minecraftTargetVersion", minecraftTargetVersion.toString())
+
+String dependency = mcVersionStart.toString()
+
+if (mcVersionEnd != null) {
+    dependency = ">=" + mcVersionStart + " <=" + mcVersionEnd
+}
+
+project.ext.setProperty("minecraftDependency", dependency)
